@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>실시간 스마트 날씨 보드 & API 가이드</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons (모던 아이콘 세트) -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Chart.js (예보 그래프용) -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Leaflet.js (지리 시각화용) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    backdropBlur: {
+                        xs: '2px',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* 기본 그라데이션 및 부드러운 전환 효과 */
+        body {
+            transition: background 0.8s ease, color 0.5s ease;
+        }
+        
+        /* 스크롤바 커스텀 */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(0, 0, 0, 0.05);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(255, 255, 255, 0.4);
+        }
+
+        /* 리플렛 지도 스타일 초기화 및 수정 */
+        #map {
+            z-index: 10;
+        }
+        .leaflet-bar {
+            border: none !important;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15) !important;
+        }
+        .leaflet-bar a {
+            background-color: rgba(255, 255, 255, 0.8) !important;
+            color: #1e293b !important;
+            backdrop-filter: blur(8px);
+            border-bottom: 1px solid rgba(0,0,0,0.1) !important;
+        }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-950 text-slate-100 min-h-screen font-sans antialiased pb-12">
+
+    <!-- 글로벌 앱 컨테이너 -->
+    <div class="max-w-6xl mx-auto px-4 py-6">
+        
+        <!-- 탑 헤더 네비게이션 -->
+        <header class="flex flex-col sm:flex-row justify-between items-center mb-8 gap-4 border-b border-white/10 pb-6">
+            <div class="text-center sm:text-left">
+                <div class="flex items-center justify-center sm:justify-start gap-2 mb-1">
+                    <i data-lucide="cloud-sun" class="w-8 h-8 text-amber-400 animate-pulse"></i>
+                    <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight bg-gradient-to-r from-amber-200 via-emerald-300 to-sky-300 bg-clip-text text-transparent">
+                        스마트 실시간 날씨 보드
+                    </h1>
+                </div>
+                <p class="text-xs sm:text-sm text-slate-400">실시간 GPS 날씨 분석, 기온 그래프, 7일 예보 및 종합 가이드</p>
+            </div>
+
+            <!-- 네비게이션 탭 -->
+            <div class="flex bg-slate-900/80 p-1 rounded-xl border border-white/10 backdrop-blur-md">
+                <button onclick="switchTab('dashboard')" id="tab-dashboard" class="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-lg">
+                    <i data-lucide="layout-dashboard" class="w-4 h-4"></i>
+                    날씨 대시보드
+                </button>
+                <button onclick="switchTab('api-guide')" id="tab-api-guide" class="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 text-slate-400 hover:text-white">
+                    <i data-lucide="book-open" class="w-4 h-4"></i>
+                    무료 API 연동법
+                </button>
+            </div>
+        </header>
+
+        <!-- [메인 알림 배너] (임계 기상 수치 도달시 동적 노출) -->
+        <div id="alertBanner" class="hidden mb-6 bg-rose-500/20 border border-rose-500/50 text-rose-200 px-5 py-4 rounded-2xl flex items-start gap-3 shadow-lg animate-bounce">
+            <i data-lucide="alert-triangle" class="w-6 h-6 text-rose-400 flex-shrink-0 mt-0.5"></i>
+            <div>
+                <h4 class="font-bold text-sm">실시간 기상 주의 알림</h4>
+                <p class="text-xs mt-0.5 opacity-90">현재 지역에 폭염, 한파 또는 강한 폭우가 감지되었습니다. 불필요한 야외 활동을 삼가해 주세요.</p>
+            </div>
+        </div>
+
+        <!-- ==================== 탭 1: 대시보드 화면 ==================== -->
+        <div id="content-dashboard" class="space-y-6 block">
+            
+            <!-- 상단 주요 정보 레이아웃 -->
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                
+                <!-- 1. 실시간 현재 날씨 메인 카드 (Glassmorphism) -->
+                <div class="lg:col-span-1 bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-6 flex flex-col justify-between shadow-2xl relative overflow-hidden">
+                    <!-- 배경 장식 데코용 블러 구체 -->
+                    <div class="absolute -top-10 -left-10 w-32 h-32 bg-sky-500/20 rounded-full blur-2xl"></div>
+                    <div class="absolute -bottom-10 -right-10 w-32 h-32 bg-indigo-500/10 rounded-full blur-2xl"></div>
+                    
+                    <div class="relative z-10">
+                        <div class="flex justify-between items-start">
+                            <div>
+                                <span class="bg-indigo-500/30 text-indigo-200 text-[10px] uppercase font-bold tracking-widest px-2.5 py-1 rounded-full border border-indigo-500/20">LIVE LOCATION</span>
+                                <h3 id="locTitle" class="text-xl font-bold mt-3 text-slate-100 flex items-center gap-1.5">
+                                    <i data-lucide="map-pin" class="w-4 h-4 text-emerald-400"></i>
+                                    위치 탐색 중...
+                                </h3>
+                            </div>
+                            <button onclick="refreshWeather()" class="p-2 hover:bg-white/10 rounded-xl transition duration-200 text-slate-300 hover:text-white" title="새로고침">
+                                <i data-lucide="rotate-cw" class="w-5 h-5"></i>
+                            </button>
+                        </div>
+
+                        <div class="my-8 text-center sm:text-left flex items-center justify-center sm:justify-start gap-6">
+                            <div id="weatherIconContainer" class="p-4 bg-white/5 rounded-2xl border border-white/10">
+                                <!-- 동적 날씨 아이콘 대체 -->
+                                <i id="mainWeatherIcon" data-lucide="cloud-sun" class="w-16 h-16 text-amber-300"></i>
+                            </div>
+                            <div>
+                                <div id="tempVal" class="text-5xl sm:text-6xl font-black tracking-tight text-white">--°C</div>
+                                <div id="weatherDesc" class="text-slate-300 font-medium text-sm mt-1">상태 정보 대기 중</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="border-t border-white/10 pt-4 grid grid-cols-2 gap-4 relative z-10">
+                        <div class="flex items-center gap-2.5">
+                            <div class="p-2 bg-white/5 rounded-lg text-sky-400"><i data-lucide="droplets" class="w-4 h-4"></i></div>
+                            <div>
+                                <div class="text-[10px] text-slate-400">습도</div>
+                                <div id="humidityVal" class="text-xs font-bold">--%</div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2.5">
+                            <div class="p-2 bg-white/5 rounded-lg text-emerald-400"><i data-lucide="wind" class="w-4 h-4"></i></div>
+                            <div>
+                                <div class="text-[10px] text-slate-400">풍속</div>
+                                <div id="windVal" class="text-xs font-bold">-- m/s</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2. 실시간 라이프 코디 및 라이프 가이드 -->
+                <div class="lg:col-span-2 bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-6 flex flex-col justify-between shadow-2xl relative">
+                    <div>
+                        <div class="flex items-center gap-2 mb-4">
+                            <i data-lucide="shirt" class="w-5 h-5 text-indigo-400"></i>
+                            <h3 class="text-lg font-bold">오늘의 옷차림 & 코디 추천</h3>
+                        </div>
+
+                        <!-- OOTD 카드 -->
+                        <div class="bg-gradient-to-r from-indigo-950/60 to-slate-900/80 p-5 rounded-2xl border border-white/5 mb-6">
+                            <div class="flex items-start gap-4">
+                                <div class="p-3 bg-indigo-500/20 rounded-xl text-indigo-300">
+                                    <i data-lucide="sparkles" class="w-6 h-6"></i>
+                                </div>
+                                <div>
+                                    <h4 class="font-bold text-amber-200 text-sm">실시간 맞춤 의상 조언</h4>
+                                    <p id="clothingText" class="text-slate-300 text-sm mt-1 leading-relaxed">기온 정보를 읽어와 분석 중입니다...</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 생활 기상 정보 그리드 -->
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                            <div class="bg-white/5 rounded-xl p-4 border border-white/5 text-center">
+                                <i data-lucide="wind" class="w-6 h-6 mx-auto mb-2 text-cyan-400"></i>
+                                <span class="text-[10px] text-slate-400 block mb-1">미세먼지 (PM2.5)</span>
+                                <span id="pm25Val" class="text-xs font-bold">--</span>
+                            </div>
+                            <div class="bg-white/5 rounded-xl p-4 border border-white/5 text-center">
+                                <i data-lucide="sun" class="w-6 h-6 mx-auto mb-2 text-amber-400"></i>
+                                <span class="text-[10px] text-slate-400 block mb-1">자외선(UV) 지수</span>
+                                <span id="uvVal" class="text-xs font-bold">--</span>
+                            </div>
+                            <div class="bg-white/5 rounded-xl p-4 border border-white/5 text-center">
+                                <i data-lucide="洗衣机" class="w-6 h-6 mx-auto mb-2 text-emerald-400 text-xl block">🧺</i>
+                                <span class="text-[10px] text-slate-400 block mb-1">빨래 건조 지수</span>
+                                <span id="dryVal" class="text-xs font-bold">--</span>
+                            </div>
+                            <div class="bg-white/5 rounded-xl p-4 border border-white/5 text-center">
+                                <i data-lucide="car" class="w-6 h-6 mx-auto mb-2 text-blue-400"></i>
+                                <span class="text-[10px] text-slate-400 block mb-1">야외 세차 지수</span>
+                                <span id="carVal" class="text-xs font-bold">--</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- 중간 단: 12시간 온도 추이 차트 & 7일 일주일 주간 예보 -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                
+                <!-- 1. 12시간 온도 추이 차트 -->
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-6 shadow-2xl flex flex-col justify-between">
+                    <div class="flex justify-between items-center mb-4">
+                        <div class="flex items-center gap-2">
+                            <i data-lucide="trending-up" class="w-5 h-5 text-indigo-400"></i>
+                            <h3 class="text-lg font-bold">시간별 기온 추이 예보</h3>
+                        </div>
+                        <span class="text-[10px] text-slate-400">향후 12시간 정보</span>
+                    </div>
+                    <div class="h-[280px] w-full flex items-center justify-center">
+                        <canvas id="tempChart" class="w-full h-full"></canvas>
+                    </div>
+                </div>
+
+                <!-- 2. 일주일 주간 예보 (Weekly Forecast) -->
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-6 shadow-2xl flex flex-col justify-between">
+                    <div class="flex justify-between items-center mb-4">
+                        <div class="flex items-center gap-2">
+                            <i data-lucide="calendar-range" class="w-5 h-5 text-sky-400"></i>
+                            <h3 class="text-lg font-bold">일주일 주간 기상 예보</h3>
+                        </div>
+                        <span class="text-[10px] text-slate-400">향후 7일 간 주간 정보</span>
+                    </div>
+                    
+                    <!-- 주간 스크롤바 리스트 형태 -->
+                    <div id="weeklyForecastContainer" class="space-y-3 max-h-[280px] overflow-y-auto pr-1">
+                        <!-- JS를 통해 동적으로 주간 날씨 리스트가 렌더링됩니다. -->
+                        <div class="text-center text-xs text-slate-400 py-12">주간 예보 데이터를 로딩하고 있습니다...</div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- 하단 단: 실시간 인터랙티브 지도 -->
+            <div class="grid grid-cols-1 gap-6">
+                
+                <!-- 인터랙티브 지도 시각화 -->
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-6 shadow-2xl flex flex-col">
+                    <div class="flex justify-between items-center mb-4">
+                        <div class="flex items-center gap-2">
+                            <i data-lucide="map" class="w-5 h-5 text-emerald-400"></i>
+                            <h3 class="text-lg font-bold">내 위치 기준 실시간 지도</h3>
+                        </div>
+                        <span class="text-[10px] text-slate-400">OSM 위성 및 로드맵</span>
+                    </div>
+                    <div class="flex-grow min-h-[300px] relative rounded-2xl overflow-hidden border border-white/10">
+                        <div id="map" class="absolute inset-0 w-full h-full"></div>
+                    </div>
+                </div>
+
+            </div>
+
+        </div>
+
+        <!-- ==================== 탭 2: 공개 무료 API 가이드 ==================== -->
+        <div id="content-api-guide" class="space-y-6 hidden">
+            <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-6 sm:p-8 shadow-2xl">
+                
+                <div class="flex items-center gap-2.5 border-b border-white/10 pb-4 mb-6">
+                    <span class="text-2xl">⚙️</span>
+                    <h3 class="text-xl font-extrabold">개인 개발을 위한 추천 무료 기상/대기 API 정보</h3>
+                </div>
+
+                <div class="space-y-6">
+                    
+                    <!-- Open-Meteo -->
+                    <div class="bg-white/5 border border-white/10 p-5 rounded-2xl relative overflow-hidden group hover:border-indigo-500/50 transition duration-300">
+                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-3">
+                            <div class="flex items-center gap-2">
+                                <span class="bg-emerald-500/20 text-emerald-300 text-xs px-2.5 py-1 rounded-md font-bold">추천 1순위</span>
+                                <h4 class="text-lg font-bold text-slate-200">Open-Meteo API</h4>
+                            </div>
+                            <span class="text-xs font-mono text-slate-400 bg-slate-900/80 px-2.5 py-1 rounded-lg border border-white/5">비상업적 이용 무료</span>
+                        </div>
+                        <p class="text-sm text-slate-300 leading-relaxed mb-4">
+                            가장 간편하고 강력한 글로벌 날씨 API입니다. **가입과 API Key가 전혀 필요하지 않아** 프론트엔드 작업 시 즉각 연동 가능하며 CORS 오류가 발생하지 않습니다.
+                        </p>
+                        <div class="bg-slate-950 p-3.5 rounded-xl border border-white/5">
+                            <div class="flex justify-between items-center mb-1.5">
+                                <span class="text-[10px] text-slate-400 font-mono">API 엔드포인트 구조</span>
+                                <button onclick="copyToClipboard('api-openmeteo')" class="text-xs text-indigo-300 hover:text-white flex items-center gap-1">
+                                    <i data-lucide="copy" class="w-3.5 h-3.5"></i> 복사
+                                </button>
+                            </div>
+                            <code id="api-openmeteo" class="text-xs text-emerald-400 break-all block font-mono">
+                                https://api.open-meteo.com/v1/forecast?latitude=35.1796&longitude=129.0756&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto
+                            </code>
+                        </div>
+                    </div>
+
+                    <!-- 기상청 공식 데이터 -->
+                    <div class="bg-white/5 border border-white/10 p-5 rounded-2xl relative overflow-hidden group hover:border-indigo-500/50 transition duration-300">
+                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-3">
+                            <div class="flex items-center gap-2">
+                                <span class="bg-indigo-500/20 text-indigo-300 text-xs px-2.5 py-1 rounded-md font-bold">국내 특화</span>
+                                <h4 class="text-lg font-bold text-slate-200">공공데이터포털 - 대한민국 기상청 단기예보</h4>
+                            </div>
+                            <span class="text-xs font-mono text-slate-400 bg-slate-900/80 px-2.5 py-1 rounded-lg border border-white/5">인증키 필요 (무료)</span>
+                        </div>
+                        <p class="text-sm text-slate-300 leading-relaxed mb-4">
+                            가장 공신력 있는 국내 동네날씨 예보 API입니다. 가입 후 기상청 단기예보 서비스를 신청하면 무료 개발자 Key를 배포받을 수 있습니다. 단, 위도와 경도를 기상청 전용 **격자 좌표계 (NX, NY)**로 변환하는 복잡한 수식이 추가로 요구됩니다.
+                        </p>
+                        <div class="bg-slate-950 p-3.5 rounded-xl border border-white/5">
+                            <div class="flex justify-between items-center mb-1.5">
+                                <span class="text-[10px] text-slate-400 font-mono">호출 주소 예시 (초단기예보)</span>
+                                <button onclick="copyToClipboard('api-kma')" class="text-xs text-indigo-300 hover:text-white flex items-center gap-1">
+                                    <i data-lucide="copy" class="w-3.5 h-3.5"></i> 복사
+                                </button>
+                            </div>
+                            <code id="api-kma" class="text-xs text-emerald-400 break-all block font-mono">
+                                http://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtFcst?serviceKey=인증키&pageNo=1&numOfRows=1000&dataType=JSON&base_date=20260611&base_time=0630&nx=98&ny=76
+                            </code>
+                        </div>
+                    </div>
+
+                    <!-- 에어코리아 대기 정보 -->
+                    <div class="bg-white/5 border border-white/10 p-5 rounded-2xl relative overflow-hidden group hover:border-indigo-500/50 transition duration-300">
+                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-3">
+                            <div class="flex items-center gap-2">
+                                <span class="bg-amber-500/20 text-amber-300 text-xs px-2.5 py-1 rounded-md font-bold">대기환경</span>
+                                <h4 class="text-lg font-bold text-slate-200">에어코리아 - 한국환경공단 실시간 측정 데이터</h4>
+                            </div>
+                            <span class="text-xs font-mono text-slate-400 bg-slate-900/80 px-2.5 py-1 rounded-lg border border-white/5">인증키 필요 (무료)</span>
+                        </div>
+                        <p class="text-sm text-slate-300 leading-relaxed mb-4">
+                            국내 모든 기상관측 지점의 실시간 미세먼지(PM10), 초미세먼지(PM2.5) 수치 정보를 명확하게 조회할 때 유용합니다. 공공데이터포털에서 동일하게 신청할 수 있습니다.
+                        </p>
+                    </div>
+
+                    <!-- OpenWeatherMap -->
+                    <div class="bg-white/5 border border-white/10 p-5 rounded-2xl relative overflow-hidden group hover:border-indigo-500/50 transition duration-300">
+                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-3">
+                            <div class="flex items-center gap-2">
+                                <span class="bg-purple-500/20 text-purple-300 text-xs px-2.5 py-1 rounded-md font-bold">글로벌 스탠다드</span>
+                                <h4 class="text-lg font-bold text-slate-200">OpenWeatherMap API</h4>
+                            </div>
+                            <span class="text-xs font-mono text-slate-400 bg-slate-900/80 px-2.5 py-1 rounded-lg border border-white/5">일 1,000회 제한 무료</span>
+                        </div>
+                        <p class="text-sm text-slate-300 leading-relaxed mb-4">
+                            전 세계 수많은 앱들이 사용하는 표준 날씨 API입니다. 무료 회원가입 후 활성화된 개인 키를 받아 위·경도로 쉽게 통신할 수 있어 범용성이 뛰어납니다.
+                        </p>
+                    </div>
+
+                </div>
+
+            </div>
+        </div>
+
+    </div>
+
+    <!-- 스낵바 알림 UI -->
+    <div id="snackbar" class="fixed bottom-6 left-1/2 transform -translate-x-1/2 bg-slate-800 border border-white/10 text-slate-200 px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-2 opacity-0 pointer-events-none transition-all duration-300 z-50">
+        <i data-lucide="check-circle-2" class="w-5 h-5 text-emerald-400"></i>
+        <span id="snackbarText" class="text-sm font-medium">성공적으로 처리되었습니다.</span>
+    </div>
+
+    <script>
+        // 글로벌 상태 변수 관리
+        let activeTab = 'dashboard';
+        let chartInstance = null;
+        let mapInstance = null;
+        let mapMarker = null;
+
+        // 초기 시작점
+        window.addEventListener('DOMContentLoaded', () => {
+            lucide.createIcons();
+            // GPS 위치 자동 파악 실행
+            getLocation();
+        });
+
+        // 탭 토글링 시스템
+        function switchTab(tabId) {
+            activeTab = tabId;
+            const tabDash = document.getElementById('tab-dashboard');
+            const tabApi = document.getElementById('tab-api-guide');
+            const contentDash = document.getElementById('content-dashboard');
+            const contentApi = document.getElementById('content-api-guide');
+
+            if (tabId === 'dashboard') {
+                tabDash.className = "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-lg";
+                tabApi.className = "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 text-slate-400 hover:text-white";
+                contentDash.classList.remove('hidden');
+                contentDash.classList.add('block');
+                contentApi.classList.add('hidden');
+                contentApi.classList.remove('block');
+                
+                // 지도가 렌더링되어 있던 자리를 갱신 처리
+                if (mapInstance) {
+                    setTimeout(() => {
+                        mapInstance.invalidateSize();
+                    }, 100);
+                }
+            } else {
+                tabApi.className = "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-lg";
+                tabDash.className = "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 text-slate-400 hover:text-white";
+                contentApi.classList.remove('hidden');
+                contentApi.classList.add('block');
+                contentDash.classList.add('hidden');
+                contentDash.classList.remove('block');
+            }
+        }
+
+        // GPS Geolocation 및 Fallback 처리
+        function getLocation() {
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    (position) => {
+                        const lat = position.coords.latitude;
+                        const lon = position.coords.longitude;
+                        fetchRealTimeData(lat, lon);
+                    },
+                    (error) => {
+                        console.warn("GPS 권한 거부 또는 검색 오류. 기본 위치(부산)로 설정합니다.");
+                        // 기본 대체 지역: 부산광역시청 기준 좌표
+                        fetchRealTimeData(35.1796, 129.0756);
+                    },
+                    { enableHighAccuracy: true, timeout: 5000 }
+                );
+            } else {
+                console.warn("브라우저에서 Geolocation 비지원. 기본값 사용.");
+                fetchRealTimeData(35.1796, 129.0756);
+            }
+        }
+
+        // 대시보드 강제 새로고침 기능
+        function refreshWeather() {
+            showSnackbar("새로운 실시간 날씨 데이터 갱신 중...");
+            getLocation();
+        }
+
+        // Open-Meteo 데이터 수신 및 프론트 가공
+        async function fetchRealTimeData(lat, lon) {
+            try {
+                // 실시간 기상 상태, 시간별 예보, 7일 주간 예보 동시 호출
+                const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto`;
+                const weatherRes = await fetch(weatherUrl);
+                const weatherData = await weatherRes.json();
+
+                // 실시간 대기 미세먼지 및 자외선 지수 호출
+                const aqUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=pm2_5,uv_index`;
+                const aqRes = await fetch(aqUrl);
+                const aqData = await aqRes.json();
+
+                // 대시보드 컴포넌트 렌더링 업데이트
+                renderDashboard(weatherData, aqData, lat, lon);
+            } catch (err) {
+                console.error("API 연동 시 장애 발생:", err);
+                showSnackbar("네트워크 통신 오류가 발생했습니다.");
+            }
+        }
+
+        // 실시간 대시보드 뷰 결합
+        function renderDashboard(weather, aq, lat, lon) {
+            const currentTemp = Math.round(weather.current.temperature_2m);
+            const humidity = weather.current.relative_humidity_2m;
+            const windSpeed = weather.current.wind_speed_10m;
+            const weatherCode = weather.current.weather_code;
+            const pm25 = Math.round(aq.current.pm2_5);
+            const uv = aq.current.uv_index;
+
+            // 1. 헤더 위치 표시
+            document.getElementById('locTitle').innerHTML = `
+                <i data-lucide="map-pin" class="w-5 h-5 text-emerald-400"></i>
+                위도: ${lat.toFixed(3)}°, 경도: ${lon.toFixed(3)}°
+            `;
+
+            // 2. 메인 기온 및 수치
+            document.getElementById('tempVal').innerText = `${currentTemp}°C`;
+            document.getElementById('humidityVal').innerText = `${humidity}%`;
+            document.getElementById('windVal').innerText = `${windSpeed.toFixed(1)} m/s`;
+
+            // 3. 기상 코드 분류 및 동적 백그라운드 디자인 테마 구현
+            let weatherString = "맑음";
+            let iconName = "sun";
+            let themeGradient = "linear-gradient(135deg, #0f172a, #1e1b4b, #020617)"; // 기본
+
+            if (weatherCode === 0) {
+                weatherString = "맑음 ☀️";
+                iconName = "sun";
+                themeGradient = "linear-gradient(135deg, #1e293b, #b45309, #451a03)"; // 맑음/따뜻함
+            } else if (weatherCode >= 1 && weatherCode <= 3) {
+                weatherString = "대체로 흐림 ⛅";
+                iconName = "cloud-sun";
+                themeGradient = "linear-gradient(135deg, #0f172a, #334155, #1e293b)"; // 흐림
+            } else if ((weatherCode >= 51 && weatherCode <= 67) || (weatherCode >= 80 && weatherCode <= 82)) {
+                weatherString = "비 내리는 중 🌧️";
+                iconName = "cloud-rain";
+                themeGradient = "linear-gradient(135deg, #0f172a, #1e293b, #0f172a)"; // 비
+            } else if ((weatherCode >= 71 && weatherCode <= 77) || (weatherCode >= 85 && weatherCode <= 86)) {
+                weatherString = "하얀 눈 내림 ❄️";
+                iconName = "cloud-snow";
+                themeGradient = "linear-gradient(135deg, #1e293b, #1d4ed8, #0f172a)"; // 눈
+            } else {
+                weatherString = "기상 흐림 ☁️";
+                iconName = "cloud";
+                themeGradient = "linear-gradient(135deg, #0f172a, #312e81, #0f172a)";
+            }
+
+            document.getElementById('weatherDesc').innerText = `${weatherString}`;
+            document.body.style.background = themeGradient;
+
+            // 실시간 날씨 아이콘 Lucide 동적 생성
+            const iconContainer = document.getElementById('weatherIconContainer');
+            iconContainer.innerHTML = `<i id="mainWeatherIcon" data-lucide="${iconName}" class="w-16 h-16 text-amber-300"></i>`;
+            
+            // 4. 대기질 및 라이프 생활 인덱스 계산
+            const pmStatus = pm25 <= 15 ? "좋음" : pm25 <= 35 ? "보통" : "나쁨 ⚠️";
+            const uvStatus = uv < 3 ? "낮음" : uv < 6 ? "보통" : "높음 ☀️";
+            document.getElementById('pm25Val').innerHTML = `${pm25} µg/m³ <span class="text-[10px] block font-normal opacity-85">(${pmStatus})</span>`;
+            document.getElementById('uvVal').innerHTML = `${uv.toFixed(1)} <span class="text-[10px] block font-normal opacity-85">(${uvStatus})</span>`;
+
+            // 가구 건조 및 세차 지수 연산 (습도 & 기상 코드 기반)
+            const isRaining = weatherCode >= 51;
+            const laundryDryability = (humidity < 50 && !isRaining) ? "매우 잘 마름 🧺" : (humidity < 70 && !isRaining) ? "적당함 👍" : "실내건조 권장 ❌";
+            const carWashRecommendation = (!isRaining && pm25 <= 35) ? "세차 추천 ✨" : "세차 연기 추천 🚗";
+            document.getElementById('dryVal').innerText = laundryDryability;
+            document.getElementById('carVal').innerText = carWashRecommendation;
+
+            // 5. 온도 임계치에 따른 특보 경보 배너 활성화
+            const banner = document.getElementById('alertBanner');
+            if (currentTemp >= 33 || currentTemp <= -10 || isRaining) {
+                banner.classList.remove('hidden');
+            } else {
+                banner.classList.add('hidden');
+            }
+
+            // 6. 스마트 온도 체계 8단계 옷차림 추천 조언 엔진
+            let recommendation = "";
+            if (currentTemp >= 28) {
+                recommendation = "무더운 한여름 날씨입니다. 민소매, 반바지, 통풍이 잘 되는 린넨 원단이 최적입니다. 야외 활동 시 자외선 차단제는 필수!";
+            } else if (currentTemp >= 23) {
+                recommendation = "가벼운 반팔 셔츠, 얇은 슬랙스, 면바지 코디가 가장 상쾌하고 쾌적하게 유지해 줍니다.";
+            } else if (currentTemp >= 20) {
+                recommendation = "활동하기 적합한 온화한 봄날씨입니다. 얇은 긴팔 가디건, 셔츠, 긴 데님 팬츠를 입으시면 최적의 체온이 보장됩니다.";
+            } else if (currentTemp >= 17) {
+                recommendation = "일교차가 제법 발생할 수 있습니다. 가벼운 아우터나 맨투맨, 야상형 점퍼, 니트 가디건 등을 상비해 주세요.";
+            } else if (currentTemp >= 12) {
+                recommendation = "아침 및 늦은 밤에 제법 쌀쌀합니다. 트렌치코트, 자켓, 점퍼 코디로 외부 활동에 대비하세요.";
+            } else if (currentTemp >= 9) {
+                recommendation = "도톰한 외투가 꼭 필요해집니다. 야상 점퍼, 가죽 자켓, 오리털 패딩 조끼를 레이어드하여 입어보세요.";
+            } else if (currentTemp >= 5) {
+                recommendation = "한기가 크게 도는 날씨입니다. 두터운 코트, 가죽 자켓, 따뜻한 기모 바지나 히트텍을 장만하세요.";
+            } else {
+                recommendation = "매우 매서운 바람과 추위가 지속되는 겨울 온도입니다. 롱패딩, 다운 자켓, 따뜻한 니트, 목도리, 귀도리 등의 장갑 방한 용품으로 온몸을 감싸주세요.";
+            }
+            document.getElementById('clothingText').innerText = recommendation;
+
+            // 7. 12시간 기온 차트 렌더링 (Chart.js)
+            const forecastTimeline = weather.hourly.time.slice(0, 12).map(timeStr => timeStr.substring(11, 16));
+            const forecastTemps = weather.hourly.temperature_2m.slice(0, 12);
+            renderForecastChart(forecastTimeline, forecastTemps);
+
+            // 8. 일주일 주간 날씨 예보 바인딩 및 시각화 빌드
+            renderWeeklyForecast(weather.daily);
+
+            // 9. 지도 초기화 및 위치 정렬 (Leaflet.js)
+            renderLocationMap(lat, lon, currentTemp, weatherString);
+
+            // 아이콘 최종 재생성
+            lucide.createIcons();
+        }
+
+        // 일주일 주간 예보 렌더러 함수
+        function renderWeeklyForecast(daily) {
+            const container = document.getElementById('weeklyForecastContainer');
+            container.innerHTML = ''; // 기존 임시 문구 초기화
+
+            const dayNames = ["일", "월", "화", "수", "목", "금", "토"];
+
+            for (let i = 0; i < daily.time.length; i++) {
+                const rawDate = daily.time[i];
+                const dateObj = new Date(rawDate);
+                const month = dateObj.getMonth() + 1;
+                const dateVal = dateObj.getDate();
+                const dayName = dayNames[dateObj.getDay()];
+
+                let dayLabel = `${month}/${dateVal} (${dayName})`;
+                if (i === 0) dayLabel = "오늘";
+                if (i === 1) dayLabel = "내일";
+
+                const maxTemp = Math.round(daily.temperature_2m_max[i]);
+                const minTemp = Math.round(daily.temperature_2m_min[i]);
+                const code = daily.weather_code[i];
+
+                // 코드별 상태 분류 및 적정 색상 매칭
+                let icon = "sun";
+                let colorClass = "text-amber-400";
+                let desc = "맑음";
+
+                if (code === 0) {
+                    icon = "sun";
+                    colorClass = "text-amber-400";
+                    desc = "맑음";
+                } else if (code >= 1 && code <= 3) {
+                    icon = "cloud-sun";
+                    colorClass = "text-slate-300";
+                    desc = "구름 조금";
+                } else if (code >= 45 && code <= 48) {
+                    icon = "cloud-fog";
+                    colorClass = "text-slate-400";
+                    desc = "안개";
+                } else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+                    icon = "cloud-rain";
+                    colorClass = "text-blue-400";
+                    desc = "비";
+                } else if ((code >= 71 && code <= 77) || (code >= 85 && code <= 86)) {
+                    icon = "cloud-snow";
+                    colorClass = "text-sky-300";
+                    desc = "눈";
+                } else {
+                    icon = "cloud-lightning";
+                    colorClass = "text-yellow-400";
+                    desc = "천둥번개";
+                }
+
+                // 주간 요일 아이템 생성
+                const rowHTML = `
+                    <div class="flex items-center justify-between p-3 bg-white/5 rounded-2xl border border-white/5 hover:bg-white/10 transition duration-200">
+                        <!-- 요일/날짜 -->
+                        <div class="w-24 font-bold text-xs sm:text-sm text-slate-100">${dayLabel}</div>
+                        
+                        <!-- 날씨 상태 및 아이콘 -->
+                        <div class="flex items-center gap-2 w-28">
+                            <div class="p-1.5 bg-white/5 rounded-lg">
+                                <i data-lucide="${icon}" class="w-4 h-4 ${colorClass}"></i>
+                            </div>
+                            <span class="text-xs text-slate-300 font-medium">${desc}</span>
+                        </div>
+                        
+                        <!-- 최고/최저 기온 및 범위 스펙트럼 바 -->
+                        <div class="flex items-center gap-3 text-xs sm:text-sm">
+                            <span class="text-sky-400 font-extrabold w-6 text-right">${minTemp}°</span>
+                            <div class="w-14 sm:w-20 h-1.5 bg-white/10 rounded-full overflow-hidden relative">
+                                <div class="absolute left-[15%] right-[15%] h-full bg-gradient-to-r from-sky-400 to-rose-400 rounded-full"></div>
+                            </div>
+                            <span class="text-rose-400 font-extrabold w-6 text-left">${maxTemp}°</span>
+                        </div>
+                    </div>
+                `;
+                container.insertAdjacentHTML('beforeend', rowHTML);
+            }
+        }
+
+        // 시간별 예보 기온 차트 드로잉 함수
+        function renderForecastChart(labels, data) {
+            const ctx = document.getElementById('tempChart').getContext('2d');
+            
+            if (chartInstance) {
+                chartInstance.destroy();
+            }
+
+            chartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: '온도 (°C)',
+                        data: data,
+                        borderColor: 'rgba(56, 189, 248, 0.95)',
+                        backgroundColor: 'rgba(56, 189, 248, 0.15)',
+                        borderWidth: 3,
+                        pointBackgroundColor: '#ffffff',
+                        pointBorderColor: '#38bdf8',
+                        pointHoverRadius: 7,
+                        fill: true,
+                        tension: 0.35
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { display: false }
+                    },
+                    scales: {
+                        x: {
+                            grid: { display: false },
+                            ticks: { color: 'rgba(255, 255, 255, 0.7)', font: { size: 10 } }
+                        },
+                        y: {
+                            grid: { color: 'rgba(255, 255, 255, 0.1)' },
+                            ticks: { color: 'rgba(255, 255, 255, 0.7)', font: { size: 10 } }
+                        }
+                    }
+                }
+            });
+        }
+
+        // Leaflet 오픈 맵 바인딩 함수
+        function renderLocationMap(lat, lon, temp, state) {
+            if (mapInstance) {
+                mapInstance.setView([lat, lon], 12);
+                if (mapMarker) {
+                    mapMarker.setLatLng([lat, lon])
+                             .setPopupContent(`<b>내 실시간 감지 위치</b><br>현재 기온: ${temp}°C / ${state}`);
+                }
+            } else {
+                mapInstance = L.map('map', {
+                    zoomControl: true,
+                    scrollWheelZoom: false
+                }).setView([lat, lon], 12);
+
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    attribution: '&copy; OpenStreetMap contributors'
+                }).addTo(mapInstance);
+
+                mapMarker = L.marker([lat, lon]).addTo(mapInstance)
+                    .bindPopup(`<b>내 실시간 감지 위치</b><br>현재 기온: ${temp}°C / ${state}`)
+                    .openPopup();
+            }
+        }
+
+        // 스낵바 피드백 토글러
+        function showSnackbar(msg) {
+            const bar = document.getElementById('snackbar');
+            const txt = document.getElementById('snackbarText');
+            txt.innerText = msg;
+            bar.classList.add('opacity-100');
+            bar.classList.remove('pointer-events-none');
+            
+            setTimeout(() => {
+                bar.classList.remove('opacity-100');
+                bar.classList.add('pointer-events-none');
+            }, 2500);
+        }
+
+        // 클립보드 복사 기능
+        function copyToClipboard(elementId) {
+            const textToCopy = document.getElementById(elementId).innerText.trim();
+            const tempInput = document.createElement('textarea');
+            tempInput.value = textToCopy;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempInput);
+
+            showSnackbar("API 엔드포인트 주소가 복사되었습니다.");
+        }
+    </script>
+</body>
+</html>
